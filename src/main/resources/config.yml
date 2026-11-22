@@ -1,0 +1,10 @@
+# Sneak taps (while holding an axe) needed to fill the meter.
+taps: 5
+# The meter drops one step after this many ticks without a tap (20 ticks = 1 second).
+decay-ticks: 15
+# Once full, felling stays armed this long, or until one tree is cut.
+active-seconds: 10
+# Most logs cut in one go.
+max-logs: 128
+# Only fell logs that touch natural leaves (or nether wart/shroomlight), so log buildings are safe.
+require-leaves: true

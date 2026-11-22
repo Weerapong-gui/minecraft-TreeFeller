@@ -1,0 +1,5 @@
+name: TreeFeller
+version: 1.0.0
+main: th.park.treefeller.TreeFeller
+api-version: '26.3'
+description: Hold an axe and tap sneak to charge; when full, the next tree you cut falls whole
