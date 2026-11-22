@@ -25,20 +25,22 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
- * Hold an axe and tap sneak quickly to fill a meter above the hotbar; when full, the next tree you cut
- * comes down whole. Each log is broken as if the player broke it, so the axe loses durability per log
+ * Hold an axe and tap sneak quickly to fill a meter above the hotbar; when full, felling switches on
+ * (and the same again switches it off), and every tree you cut comes down whole. Each log is broken as if the player broke it, so the axe loses durability per log
  * (Unbreaking applies) and stops when it breaks.
  */
 public final class TreeFeller extends JavaPlugin implements Listener {
     private int taps;
     private long decayTicks;
-    private long activeTicks;
     private int maxLogs;
     private boolean needLeaves;
 
+    private static final Sound ON = Sound.sound(Key.key("block.beacon.activate"), Sound.Source.PLAYER, 0.9f, 1.4f);
+    private static final Sound OFF = Sound.sound(Key.key("block.beacon.deactivate"), Sound.Source.PLAYER, 0.9f, 1.4f);
+
     private final Map<UUID, Charge> charges = new HashMap<>();
-    /** Player -> server tick until which felling is armed. */
-    private final Map<UUID, Long> armedUntil = new HashMap<>();
+    /** Players with felling switched on; the same sneak-tap charge switches it off again. */
+    private final java.util.Set<UUID> active = new java.util.HashSet<>();
     /** Players whose felling is in progress, so the breaks we cause are not handled again. */
     private final java.util.Set<UUID> felling = new java.util.HashSet<>();
 
@@ -46,7 +48,6 @@ public final class TreeFeller extends JavaPlugin implements Listener {
         saveDefaultConfig();
         taps = Math.max(2, getConfig().getInt("taps", 5));
         decayTicks = Math.max(2, getConfig().getLong("decay-ticks", 15));
-        activeTicks = Math.max(20, getConfig().getLong("active-seconds", 10) * 20);
         maxLogs = Math.max(8, getConfig().getInt("max-logs", 128));
         needLeaves = getConfig().getBoolean("require-leaves", true);
         getServer().getPluginManager().registerEvents(this, this);
@@ -65,59 +66,49 @@ public final class TreeFeller extends JavaPlugin implements Listener {
         return Tag.LOGS.isTagged(m) || m == Material.MUSHROOM_STEM;
     }
 
-    // ---- charging ----
+    // ---- switching on and off ----
 
     @EventHandler public void onSneak(PlayerToggleSneakEvent e) {
         if (!e.isSneaking()) return;
         Player p = e.getPlayer();
-        if (!isAxe(p.getInventory().getItemInMainHand()) || armed(p)) return;
-        Charge c = charges.computeIfAbsent(p.getUniqueId(), k -> new Charge(taps, decayTicks));
+        if (!isAxe(p.getInventory().getItemInMainHand())) return;
+        UUID id = p.getUniqueId();
+        Charge c = charges.computeIfAbsent(id, k -> new Charge(taps, decayTicks));
         if (c.tap(now())) {
-            armedUntil.put(p.getUniqueId(), now() + activeTicks);
-            p.playSound(Sound.sound(Key.key("block.note_block.chime"), Sound.Source.PLAYER, 0.8f, 1.6f));
-        } else {
-            p.playSound(Sound.sound(Key.key("ui.button.click"), Sound.Source.PLAYER, 0.25f, 0.6f + 0.2f * c.level(now())));
+            boolean on = active.add(id);
+            if (!on) active.remove(id);
+            p.playSound(on ? ON : OFF);
+            p.sendActionBar(on
+                ? Component.text("Tree Feller ", NamedTextColor.GREEN).append(Component.text("ON", NamedTextColor.GREEN, TextDecoration.BOLD))
+                : Component.text("Tree Feller ", NamedTextColor.GRAY).append(Component.text("OFF", NamedTextColor.RED, TextDecoration.BOLD)));
+            return;
         }
+        p.playSound(Sound.sound(Key.key("ui.button.click"), Sound.Source.PLAYER, 0.25f, 0.6f + 0.2f * c.level(now())));
         showMeter(p);
     }
 
-    private boolean armed(Player p) {
-        Long until = armedUntil.get(p.getUniqueId());
-        if (until == null) return false;
-        if (until < now()) { armedUntil.remove(p.getUniqueId()); return false; }
-        return true;
-    }
-
     private void showMeters() {
-        for (Player p : getServer().getOnlinePlayers()) {
-            boolean shown = armedUntil.containsKey(p.getUniqueId())
-                || (charges.containsKey(p.getUniqueId()) && charges.get(p.getUniqueId()).level(now()) > 0);
-            if (shown) showMeter(p);
-        }
+        for (Player p : getServer().getOnlinePlayers()) showMeter(p);
     }
 
+    /** While charging: the meter. While on and holding an axe: a steady ON. Otherwise nothing. */
     private void showMeter(Player p) {
         UUID id = p.getUniqueId();
-        if (armed(p)) {
-            long secs = (armedUntil.get(id) - now() + 19) / 20;
-            p.sendActionBar(Component.text("Tree Feller ", NamedTextColor.GREEN)
-                .append(Component.text("ACTIVE " + secs + "s", NamedTextColor.GREEN, TextDecoration.BOLD)));
-            return;
-        }
-        if (armedUntil.remove(id) != null) { // just ran out
-            p.sendActionBar(Component.text("Tree Feller off", NamedTextColor.GRAY));
-            return;
-        }
+        boolean on = active.contains(id);
         Charge c = charges.get(id);
         int lvl = c == null ? 0 : c.level(now());
-        if (lvl == 0) return;
-        p.sendActionBar(Component.text("Tree Feller ", NamedTextColor.GRAY)
-            .append(Component.text(Charge.bar(lvl, taps), NamedTextColor.GOLD)));
+        if (lvl > 0) {
+            p.sendActionBar(Component.text(on ? "Turn off " : "Tree Feller ", NamedTextColor.GRAY)
+                .append(Component.text(Charge.bar(lvl, taps), on ? NamedTextColor.RED : NamedTextColor.GOLD)));
+        } else if (on && isAxe(p.getInventory().getItemInMainHand())) {
+            p.sendActionBar(Component.text("Tree Feller ", NamedTextColor.GREEN)
+                .append(Component.text("ON", NamedTextColor.GREEN, TextDecoration.BOLD)));
+        }
     }
 
     @EventHandler public void onQuit(PlayerQuitEvent e) {
         charges.remove(e.getPlayer().getUniqueId());
-        armedUntil.remove(e.getPlayer().getUniqueId());
+        active.remove(e.getPlayer().getUniqueId());
         felling.remove(e.getPlayer().getUniqueId());
     }
 
@@ -127,7 +118,7 @@ public final class TreeFeller extends JavaPlugin implements Listener {
     public void onBreak(BlockBreakEvent e) {
         Player p = e.getPlayer();
         UUID id = p.getUniqueId();
-        if (felling.contains(id) || !armed(p)) return;
+        if (felling.contains(id) || !active.contains(id)) return;
         Block start = e.getBlock();
         if (!isLog(start.getType()) || !isAxe(p.getInventory().getItemInMainHand())) return;
         World w = start.getWorld();
@@ -135,7 +126,6 @@ public final class TreeFeller extends JavaPlugin implements Listener {
         List<int[]> logs = TreeScan.find(start.getX(), start.getY(), start.getZ(), maxLogs,
             (x, y, z) -> sameTree(w.getBlockAt(x, y, z).getType(), kind));
         if (needLeaves && !hasNaturalLeaves(w, logs)) return; // logs with no leaves: a build, not a tree
-        armedUntil.remove(id); // one tree per charge
         // the first log is broken by this event; the rest a tick later, once it is gone
         getServer().getScheduler().runTask(this, () -> fell(p, logs.subList(1, logs.size()), w));
     }
