@@ -19,3 +19,7 @@ require-leaves: true
 ```
 
 Build: `./build.sh /path/to/paper-server-dir` -> `build/TreeFeller.jar`
+
+## License
+
+[MIT](LICENSE)
